@@ -1,0 +1,28 @@
+name: Finalize the prepared 1.0.0 release
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/finalize-v1-release.yml]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'maroufshahram-bot/messages-for-windows'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify the two approved binaries and publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/releases/479502726"
+          gh api "$endpoint" | jq -e '
+            .draft == true and (.tag_name == "" or .tag_name == "v1.0.0")
+            and (.assets | length == 2)
+            and any(.assets[]; .name == "Messages-1.0.0-Setup.exe" and .digest == "sha256:f57fef42f9021b355660207c9a050f94a8884d3cf7efad6910e1f0afa1d6e6e3")
+            and any(.assets[]; .name == "Messages-1.0.0-Setup.exe.sha256" and .digest == "sha256:c61dd673b19b683c6ac07fc8461ae75f832e3649958a45e0b957aa11a1c4bffb")' >/dev/null
+          gh api --method PATCH "$endpoint" -f tag_name=v1.0.0 \
+            -f target_commitish=09a5bf773c816d1f8ed4709b31c8b24058f1d1cb \
+            -F draft=false -F prerelease=false -f make_latest=true \
+            --jq '{tag_name, draft, html_url}'
