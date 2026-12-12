@@ -1,0 +1,76 @@
+name: Build and publish Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (for example 1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Validate release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          declared="$(awk -F '"' '/^!define VERSION "/ {print $2}' installer.nsi)"
+          test "$RELEASE_VERSION" = "$declared"
+          grep -Fxq "## v$RELEASE_VERSION" CHANGELOG.md
+
+      - name: Test and build Windows x64
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test ./...
+          mkdir -p dist
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-H=windowsgui" -o dist/Messages.exe .
+
+      - name: Build installer and hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" -w /src -e RELEASE_VERSION debian:trixie-slim bash -euc '
+            apt-get -qq update
+            apt-get -qq install --no-install-recommends -y nsis=3.11-1
+            makensis -DAPP_BINARY=/src/dist/Messages.exe -DSETUP_BINARY="/src/dist/Messages-${RELEASE_VERSION}-Setup.exe" installer.nsi
+          '
+          cd dist
+          sha256sum "Messages-${RELEASE_VERSION}-Setup.exe" > "Messages-${RELEASE_VERSION}-Setup.exe.sha256"
+          sha256sum -c "Messages-${RELEASE_VERSION}-Setup.exe.sha256"
+
+      - name: Publish release with both assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="Messages-${RELEASE_VERSION}-Setup.exe"
+          sed -n "/^## v${RELEASE_VERSION}$/,/^## v[0-9]/{ /^## v[0-9]/d; p; }" CHANGELOG.md |
+            sed "s@](README@](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/README@g" > dist/release-notes.md
+          test -s dist/release-notes.md
+          gh release create "v${RELEASE_VERSION}" "dist/$name" "dist/$name.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Messages for Windows ${RELEASE_VERSION} / مسیجز برای ویندوز" \
+            --notes-file dist/release-notes.md --latest
